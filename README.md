@@ -120,3 +120,14 @@ English is used directly in the source code. To add another language:
 
 1. Copy `assets/locales/ru.toml` to `assets/locales/<code>.toml`.
 2. Translate the values (keep the English keys unchanged). Any missing key falls back to English automatically.
+
+## Acknowledgements
+
+Built with these awesome open-source projects:
+
+- **[GPUI](https://www.gpui.rs/)** — GPU-accelerated UI framework by [Zed Industries](https://zed.dev/)
+- **[hidapi](https://github.com/ruabmbua/hidapi-rs)** — cross-platform HID device access in Rust
+- **[Lucide](https://lucide.dev/)** — clean monochrome SVG icons
+- **[image](https://github.com/image-rs/image)** — image decoding and mask processing
+- **[serde](https://serde.rs/)** & **[toml](https://github.com/toml-rs/toml)** — manifest and configuration serialization
+- **[flate2](https://github.com/rust-lang/flate2-rs)** — ZIP/DEFLATE extraction for `.kroma` plugin packages
