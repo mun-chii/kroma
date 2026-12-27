@@ -35,14 +35,9 @@ pub const GLOW_OVERLAY_CURVE: [f32; 10] = [
     0.38, // 9
 ];
 
-/// Гамма-коррекция (> 1.0 делает полутона глубже и «диоднее», чистые 0 и 255 не трогает)
+/// Возвращает точный цвет без искажения насыщенности и оттенка поканальной гаммой
 pub fn boost_for_preview(color: Rgb) -> Rgb {
-    const GAMMA: f32 = 1.35;
-    let boost = |v: u8| -> u8 {
-        let f = (v as f32 / 255.0).powf(GAMMA).clamp(0.0, 1.0);
-        (f * 255.0).round() as u8
-    };
-    Rgb::new(boost(color.r), boost(color.g), boost(color.b))
+    color
 }
 
 /// Подмешиваем белый к цвету для мягкого ореола подсветки
@@ -153,6 +148,35 @@ pub fn sample_key_effect(
             };
             let s = if colorful { 0.95 } else { base_s };
             (Rgb::from_hsv(h, s, 1.0), fade)
+        }
+        // Ripples (7): при Colorful у каждой клавиши свой цвет
+        7 => {
+            let cycle_len = 2.6;
+            let local = (phase / cycle_len).rem_euclid(1.0);
+            let drop_idx = (phase / cycle_len).floor() as u32;
+            let seed = hash_u32(drop_idx.wrapping_mul(1664525).wrapping_add(1013904223));
+            let ox = 0.15 + ((seed % 700) as f32 / 1000.0);
+            let oy = 0.18 + (((seed >> 10) % 640) as f32 / 1000.0);
+            let dx = nx - ox;
+            let dy = (ny - oy) * 0.42;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let radius = local * 0.95;
+            let behind = radius - dist;
+            let intensity = if dist > radius {
+                let lead = (1.0 - (dist - radius) / 0.12).clamp(0.0, 1.0);
+                lead * (1.0 - local).powf(0.85)
+            } else {
+                let trail = (1.0 - behind / 0.48).clamp(0.0, 1.0);
+                trail * (1.0 - local).powf(0.75)
+            };
+            let h = if colorful {
+                let key_seed = hash_u32((key_id as u32).wrapping_mul(2654435761) ^ seed);
+                (key_seed % 360) as f32
+            } else {
+                base_h
+            };
+            let s = if colorful { 0.96 } else { base_s };
+            (Rgb::from_hsv(h, s, 1.0), intensity)
         }
         _ => sample_effect(effect_id, colorful, base_h, base_s, base_v, nx, ny, phase),
     }
@@ -373,9 +397,9 @@ fn sample_effect(
             (Rgb::from_hsv(h, 0.95, 1.0), 0.95)
         }
 
-        // Neon stream (11): диагонально-горизонтальный поток
+        // Neon stream (11): ровный горизонтальный поток без наклона
         11 => {
-            let coord = nx * 1.0 + ny * 0.2;
+            let coord = nx;
             let h = ((coord * 300.0) - phase * 150.0).rem_euclid(360.0);
             if colorful {
                 (Rgb::from_hsv(h, 0.95, 1.0), 0.95)
@@ -467,12 +491,33 @@ struct GlowMask {
 /// Кэш декодированных glow-масок и последнего отрендеренного тинта
 #[derive(Default)]
 pub struct GlowCache {
+    base_images: HashMap<String, Option<Arc<RenderImage>>>,
     masks: HashMap<String, Option<GlowMask>>,
     tinted: HashMap<String, (Rgb, u8, Arc<RenderImage>)>,
     spatial: HashMap<String, (u64, Arc<RenderImage>)>,
 }
 
 impl GlowCache {
+    /// Синхронно декодирует и кэширует базовое изображение устройства в формате BGRA,
+    /// чтобы на первом кадре корпус клавиатуры появлялся **одновременно** с подсветкой.
+    pub fn get_or_load_base(
+        &mut self,
+        plugin_id: &str,
+        base_path: &Path,
+    ) -> Option<Arc<RenderImage>> {
+        self.base_images
+            .entry(plugin_id.to_string())
+            .or_insert_with(|| {
+                let mut rgba = image::open(base_path).ok()?.to_rgba8();
+                for px in rgba.chunks_exact_mut(4) {
+                    px.swap(0, 2);
+                }
+                let frames: SmallVec<[Frame; 1]> = SmallVec::from_elem(Frame::new(rgba), 1);
+                Some(Arc::new(RenderImage::new(frames)))
+            })
+            .as_ref()
+            .map(Arc::clone)
+    }
     /// Возвращает предрасчитанный `Arc<RenderImage>` в формате BGRA (как требует `gpui::RenderImage`)
     pub fn get_or_render(
         &mut self,
@@ -498,7 +543,7 @@ impl GlowCache {
             .or_insert_with(|| load_glow_mask(mask_path))
             .as_ref()?;
 
-        let glow = lighten_for_glow(boost_for_preview(color), 0.42);
+        let glow = lighten_for_glow(color, 0.14);
         let mut buf = vec![0u8; (mask.width as usize) * (mask.height as usize) * 4];
         let op_f = opacity_byte as f32 / 255.0;
 
@@ -603,7 +648,7 @@ impl GlowCache {
         let precomputed: Vec<(Rgb, f32)> = key_colors
             .iter()
             .map(|&(col, a)| {
-                let g = lighten_for_glow(col, 0.42);
+                let g = lighten_for_glow(col, 0.14);
                 (g, (a as f32 / 255.0) * glow_opacity * 1.25)
             })
             .collect();

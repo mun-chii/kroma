@@ -1,4 +1,10 @@
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(has_v2)");
+    println!("cargo:rerun-if-changed=src/views/v2_private.rs");
+    if std::path::Path::new("src/views/v2_private.rs").exists() {
+        println!("cargo:rustc-cfg=has_v2");
+    }
+
     #[cfg(target_os = "windows")]
     {
         println!("cargo:rerun-if-changed=assets/kroma.ico");

@@ -1,0 +1,12 @@
+# Official kroma plugin registry
+# Host this file in a GitHub repo (e.g. mun-chii/kroma-plugins/main/registry.toml)
+
+[[plugins]]
+id = "aula-f75"
+name = "AULA F75"
+vendor = "AULA"
+kind = "keyboard"
+vendor_id = 0x258A
+product_ids = [0x010C]
+download_url = "https://github.com/mun-chii/kroma-aula-f75/releases/latest/download/aula-f75.kroma"
+repo = "https://github.com/mun-chii/kroma-aula-f75"

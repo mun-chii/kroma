@@ -30,6 +30,8 @@ pub struct EffectSpec {
     pub id: u8,
     pub name: String,
     #[serde(default)]
+    pub preview: Option<String>,
+    #[serde(default)]
     pub speed: bool,
     #[serde(default)]
     pub colorful: bool,
@@ -40,6 +42,30 @@ pub struct EffectSpec {
 impl EffectSpec {
     pub fn display_name(&self, lang: crate::i18n::Lang) -> String {
         lang.t(&self.name).to_string()
+    }
+
+    /// Возвращает канонический ID превью-анимации из поля `preview` в `plugin.toml`.
+    /// Если поле не задано, используется сам `id` эффекта (для обратной совместимости).
+    pub fn preview_id(&self) -> u8 {
+        match self.preview.as_deref() {
+            Some("off") => 0,
+            Some("static") => 1,
+            Some("breathing") => 2,
+            Some("rainbow") | Some("color_cycle") => 3,
+            Some("row_wave") => 4,
+            Some("raindrops") => 5,
+            Some("wheel") => 6,
+            Some("ripples") => 7,
+            Some("stars") => 8,
+            Some("snake") => 10,
+            Some("stream") => 11,
+            Some("reaction") => 12,
+            Some("pulse") => 13,
+            Some("waterfall") => 16,
+            Some("blossoming") => 17,
+            Some("custom") => 21,
+            _ => self.id,
+        }
     }
 }
 
@@ -73,6 +99,9 @@ pub struct PluginManifest {
     #[allow(dead_code)]
     #[serde(default)]
     pub wireless_product_ids: Vec<u16>,
+    /// Цвет подсветки по умолчанию при первой загрузке пака (например `"#FFFFFF"`).
+    #[serde(default)]
+    pub default_color: Option<String>,
     #[serde(default)]
     pub capabilities: Capabilities,
     #[serde(default)]
@@ -165,9 +194,18 @@ pub struct LoadedPlugin {
     pub manifest: PluginManifest,
     pub dir: PathBuf,
     pub keymap: Option<Keymap>,
+    /// Переводы, поставляемые самим паком (`locales/ru.toml` и др.).
+    pub locales: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
 }
 
 impl LoadedPlugin {
+    pub fn tr<'a>(&'a self, lang_code: &str, key: &'a str) -> &'a str {
+        self.locales
+            .get(lang_code)
+            .and_then(|m| m.get(key))
+            .map(|s| s.as_str())
+            .unwrap_or(key)
+    }
     pub fn base_image_path(&self) -> PathBuf {
         self.dir.join(&self.manifest.render.base_image)
     }
@@ -186,6 +224,31 @@ impl LoadedPlugin {
             || (self.manifest.wireless_vendor_id == Some(vid)
                 && self.manifest.wireless_product_ids.contains(&pid))
     }
+}
+
+fn load_pack_locales(
+    dir: &Path,
+) -> std::collections::HashMap<String, std::collections::HashMap<String, String>> {
+    let mut out = std::collections::HashMap::new();
+    let locales_dir = dir.join("locales");
+    let Ok(entries) = std::fs::read_dir(&locales_dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("toml") {
+            continue;
+        }
+        let Some(code) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            if let Ok(map) = toml::from_str::<std::collections::HashMap<String, String>>(&raw) {
+                out.insert(code.to_ascii_lowercase(), map);
+            }
+        }
+    }
+    out
 }
 
 pub fn load_plugins(plugins_dir: &Path) -> Vec<LoadedPlugin> {
@@ -211,13 +274,15 @@ pub fn load_plugins(plugins_dir: &Path) -> Vec<LoadedPlugin> {
                     let keymap = fs::read_to_string(dir.join("keymap.toml"))
                         .ok()
                         .and_then(|km| toml::from_str::<Keymap>(&km).ok());
+                    let locales = load_pack_locales(&dir);
                     result.push(LoadedPlugin {
                         manifest,
                         dir,
                         keymap,
+                        locales,
                     });
                 }
-                Err(err) => eprintln!("Ошибка парсинга {:?}: {err}", manifest_path),
+                Err(err) => crate::dlog!("Ошибка парсинга {:?}: {err}", manifest_path),
             }
         }
     }
@@ -251,10 +316,10 @@ fn extract_kroma_packages(plugins_dir: &Path) {
         let target_dir = plugins_dir.join(stem);
         match unzip_file(&path, &target_dir) {
             Ok(count) => {
-                eprintln!("[plugin] распакован {:?} ({count} файлов)", path.file_name().unwrap_or_default());
+                crate::dlog!("[plugin] распакован {:?} ({count} файлов)", path.file_name().unwrap_or_default());
             }
             Err(err) => {
-                eprintln!("[plugin] ошибка распаковки {:?}: {err}", path);
+                crate::dlog!("[plugin] ошибка распаковки {:?}: {err}", path);
             }
         }
     }

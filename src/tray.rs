@@ -92,6 +92,7 @@ mod imp {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetModuleHandleW(lp_module_name: *const u16) -> *mut c_void;
+        fn GetLastError() -> u32;
     }
 
     #[link(name = "user32")]
@@ -334,7 +335,16 @@ mod imp {
                     }
                     nid.sz_tip[i] = ch;
                 }
-                Shell_NotifyIconW(NIM_ADD, &mut nid);
+                let added = Shell_NotifyIconW(NIM_ADD, &mut nid);
+                if added == 0 {
+                    crate::dlog!(
+                        "[kroma-tray] Shell_NotifyIconW(NIM_ADD) failed, err={}, size={}",
+                        GetLastError(),
+                        nid.cb_size
+                    );
+                } else {
+                    crate::dlog!("[kroma-tray] tray icon added (size={})", nid.cb_size);
+                }
 
                 // Назначаем ту же иконку главному окну kroma (заголовок, панель задач, Alt+Tab)
                 let icon_addr = h_icon as usize;

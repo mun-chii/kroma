@@ -1,5 +1,4 @@
 use crate::driver::{DeviceCommand, DeviceDriver, DeviceState};
-use crate::drivers::create_drivers;
 use hidapi::HidApi;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,10 +16,29 @@ pub struct DeviceManager {
 }
 
 impl DeviceManager {
-    pub fn start(plugin_ids: Vec<String>) -> Self {
+    pub fn sender(&self) -> mpsc::Sender<DeviceCommand> {
+        self.tx.clone()
+    }
+
+    pub fn start(plugins: &[crate::plugin::LoadedPlugin]) -> Self {
         let mut initial = HashMap::new();
-        for id in plugin_ids {
-            initial.insert(id, DeviceState::default());
+        let mut pack_specs: Vec<(String, Vec<(u16, u16)>, std::path::PathBuf)> = Vec::new();
+        for p in plugins {
+            let id = p.manifest.id.clone();
+            initial.insert(id.clone(), DeviceState::default());
+            let script = p.dir.join("driver.rhai");
+            if script.is_file() {
+                let mut pairs = Vec::new();
+                for &pid in &p.manifest.product_ids {
+                    pairs.push((p.manifest.vendor_id, pid));
+                }
+                if let Some(wvid) = p.manifest.wireless_vendor_id {
+                    for &wpid in &p.manifest.wireless_product_ids {
+                        pairs.push((wvid, wpid));
+                    }
+                }
+                pack_specs.push((id, pairs, script));
+            }
         }
         let states: SharedDeviceStates = Arc::new(Mutex::new(initial));
         let worker_states = Arc::clone(&states);
@@ -31,7 +49,23 @@ impl DeviceManager {
         thread::Builder::new()
             .name("kroma-hid-worker".into())
             .spawn(move || {
-                let mut drivers = create_drivers();
+                // Все драйверы загружаются исключительно из внешних .kroma-паков (driver.rhai).
+                let mut drivers: Vec<Box<dyn DeviceDriver>> = Vec::new();
+                for (id, pairs, script_path) in pack_specs {
+                    match crate::script_driver::ScriptedDriver::load(
+                        id.clone(),
+                        pairs,
+                        &script_path,
+                    ) {
+                        Ok(drv) => {
+                            crate::dlog!("[pack] загружен драйвер {id} из {:?}", script_path);
+                            drivers.push(Box::new(drv));
+                        }
+                        Err(err) => {
+                            crate::dlog!("[pack] ошибка загрузки {id}: {err}");
+                        }
+                    }
+                }
                 let mut api = HidApi::new().ok();
 
                 refresh_all(&mut api, &mut drivers, &worker_states, &worker_version);
@@ -140,6 +174,14 @@ impl DeviceManager {
                                             });
                                         }
                                     }
+                                    DeviceCommand::SetMusicColors { plugin_id, colors } => {
+                                        if let Some(driver) = drivers
+                                            .iter_mut()
+                                            .find(|d| d.plugin_id() == plugin_id)
+                                        {
+                                            let _ = driver.set_music_colors(&colors);
+                                        }
+                                    }
                                     DeviceCommand::SetKeyColors { plugin_id, colors } => {
                                         if let Some(driver) = drivers
                                             .iter_mut()
@@ -224,15 +266,6 @@ impl DeviceManager {
                             }
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => {
-                            if last_hotplug_scan.elapsed() >= Duration::from_secs(2) {
-                                last_hotplug_scan = Instant::now();
-                                scan_hotplug(
-                                    &mut api,
-                                    &mut drivers,
-                                    &worker_states,
-                                    &worker_version,
-                                );
-                            }
                             // Не читаем профиль сразу после записи, чтобы poll_sync не мешал быстрой работе
                             if last_write.elapsed() >= Duration::from_millis(600) {
                                 for driver in drivers.iter_mut() {
@@ -253,6 +286,16 @@ impl DeviceManager {
                             }
                         }
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                    // Hotplug запускается независимо от потока команд (даже при активной анимации/слайдерах)
+                    if last_hotplug_scan.elapsed() >= Duration::from_secs(2) {
+                        last_hotplug_scan = Instant::now();
+                        scan_hotplug(
+                            &mut api,
+                            &mut drivers,
+                            &worker_states,
+                            &worker_version,
+                        );
                     }
                 }
             })
@@ -310,6 +353,7 @@ impl DeviceManager {
             }
             DeviceCommand::ResetDevice { .. } => {}
             DeviceCommand::SetKeyColors { .. } => {}
+            DeviceCommand::SetMusicColors { .. } => {}
             DeviceCommand::RefreshAll => {}
         }
     }
@@ -332,6 +376,7 @@ fn command_coalesce_key(cmd: &DeviceCommand) -> (u8, &str) {
         DeviceCommand::SetSpeed { plugin_id, .. } => (4, plugin_id),
         DeviceCommand::SetColorful { plugin_id, .. } => (5, plugin_id),
         DeviceCommand::SetKeyColors { plugin_id, .. } => (6, plugin_id),
+        DeviceCommand::SetMusicColors { plugin_id, .. } => (11, plugin_id),
         DeviceCommand::SetDpi { plugin_id, .. } => (7, plugin_id),
         DeviceCommand::SetPollingRate { plugin_id, .. } => (8, plugin_id),
         DeviceCommand::SetSleep { plugin_id, .. } => (9, plugin_id),
@@ -370,7 +415,10 @@ fn refresh_all(
                 update_state(states, &id, |s| {
                     s.connected = true;
                     s.last_error = None;
-                    let _ = driver.read_state(s);
+                    if let Err(err) = driver.read_state(s) {
+                        crate::dlog!("[driver] {id} read_state failed: {err}");
+                        s.last_error = Some(err);
+                    }
                 });
             }
             Err(_) => {
@@ -426,16 +474,19 @@ fn scan_hotplug(
                 s.last_error = None;
             });
             changed = true;
-            eprintln!("[hotplug] {id} отключено");
+            crate::dlog!("[hotplug] {id} отключено");
         } else if !was_connected && is_present {
             if driver.connect(hid).is_ok() {
                 update_state(states, &id, |s| {
                     s.connected = true;
                     s.last_error = None;
-                    let _ = driver.read_state(s);
+                    if let Err(err) = driver.read_state(s) {
+                        crate::dlog!("[driver] {id} read_state failed: {err}");
+                        s.last_error = Some(err);
+                    }
                 });
                 changed = true;
-                eprintln!("[hotplug] {id} подключено");
+                crate::dlog!("[hotplug] {id} подключено");
             }
         }
     }

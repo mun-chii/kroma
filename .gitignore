@@ -2,3 +2,4 @@
 /.cargo/config.toml
 /plugins
 /.vscode
+/src/views/v2_private.rs

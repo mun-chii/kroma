@@ -146,6 +146,7 @@ pub enum DeviceCommand {
     SetSpeed { plugin_id: String, speed: u8 },
     SetColorful { plugin_id: String, enabled: bool },
     SetKeyColors { plugin_id: String, colors: Vec<(u8, Rgb)> },
+    SetMusicColors { plugin_id: String, colors: Vec<(u8, Rgb)> },
     SetDpi { plugin_id: String, dpi: u16 },
     SetPollingRate { plugin_id: String, rate: u16 },
     SetSleep { plugin_id: String, hw_value: u8 },
@@ -154,7 +155,7 @@ pub enum DeviceCommand {
 }
 
 pub trait DeviceDriver: Send {
-    fn plugin_id(&self) -> &'static str;
+    fn plugin_id(&self) -> &str;
     fn matches_vid_pid(&self, vid: u16, pid: u16) -> bool;
     fn is_connected(&self) -> bool;
     fn connect(&mut self, api: &HidApi) -> Result<(), String>;
@@ -173,6 +174,9 @@ pub trait DeviceDriver: Send {
     }
     fn set_key_colors(&mut self, _colors: &[(u8, Rgb)]) -> Result<(), String> {
         Err("По-клавишная подсветка не поддерживается этим устройством".into())
+    }
+    fn set_music_colors(&mut self, _colors: &[(u8, Rgb)]) -> Result<(), String> {
+        Ok(())
     }
     fn set_dpi(&mut self, _dpi: u16) -> Result<(), String> {
         Err("DPI не поддерживается этим устройством".into())
