@@ -5,59 +5,57 @@
 <h1 align="center">kroma</h1>
 
 <p align="center">
-  A fast, lightweight peripheral lighting and control app built with <b>Rust</b> and <b>GPUI</b>.
+  A fast, minimal peripheral lighting and control app built with <b>Rust</b> and <b>GPUI</b>.
 </p>
 
 ---
 
 ## Overview
 
-**kroma** provides a single minimal interface for managing peripheral lighting, effects, and device settings without heavy vendor suites. It is built around a clean plugin system where each device lives in its own self-contained `.kroma` package.
+**kroma v2** decouples hardware support completely from the core application. **kroma** itself contains zero built-in device drivers, device strings, or default colors — every device ships as a self-contained **`.kroma` Device Pack** powered by a sandboxed **Rhai** driver script (`driver.rhai`).
 
 ## Features
 
 ### Lighting & Effects
-- **Unified controls** — brightness, speed, color mode (`Single` / `Colorful`), and effect selection in one streamlined inspector.
-- **Color picker** — HSV sliders, clickable HEX input (typing and paste support), built-in swatches, and persistent custom color presets.
-- **Per-key RGB editor** — paint individual keys directly on the live preview:
-  - Hold **left-click** to paint with the active brush color.
-  - Hold **right-click** to erase (turn LEDs off).
-  - **Fill all**, **Clear**, and save/apply multiple **per-key presets**.
-- **Smart effects panel** — collapses to the top 6 effects so speed controls stay visible, and automatically expands if the active effect is further down the list.
-- **Live two-way sync** — changes made physically on the device are reflected back in the UI, and rapid updates are coalesced so there is no input lag or queue replay.
+- **Unified device deck** — brightness, color mode (`Single` / `Colorful`), always-visible 4×4 effect grid, speed slider, and per-key editor in one no-scroll layout.
+- **Color picker** — smooth HSV sliders, clickable HEX input, built-in swatches, **Windows accent swatch** right at the front of Presets, and persistent custom color presets.
+- **Per-key RGB editor** — paint individual keys directly on the live preview (left-click to paint, right-click to erase), **Fill all**, **Clear**, and save/apply multiple presets.
+- **Live Audio Sync (Music Sync)** — real-time system audio capture via **Windows WASAPI Loopback** (`cpal`) with two modes (**Equalizer** and **Beat**), running in a dedicated background thread with a zero-allocation fast path (`music_spec()`) so it stays smooth even when minimized to the tray.
+- **Synchronous cached preview** — base device images are decoded once into `Arc<RenderImage>` so the keyboard and backlight always appear together with zero flicker across tabs.
 
-### Plugin System
-- **Single-file installation** — click **+ Add device** to pick a `.kroma` (or `.zip`) package via the native file dialog; kroma copies, extracts, and loads it automatically.
-- **Auto-reload** — dropping or updating a plugin in `plugins/` is detected automatically without restarting.
-- **Easy removal** — open the `⋯` menu on any device card to remove its plugin.
+### Modular Device Packs (`.kroma`)
+- **Zero built-in drivers** — each `.kroma` pack bundles its own `plugin.toml`, `driver.rhai` (Rhai driver script), `keymap.toml`, images, `default_color`, and `locales/*.toml` translations.
+- **Single-file installation** — click **+ Add device** to pick a `.kroma` archive; kroma extracts and loads it automatically.
+- **Hotplug & auto-recovery** — detects connect/disconnect every 2 seconds independently of command traffic and automatically reconnects after USB hiccups.
+- **Pack reload** — reload installed packs directly from Settings.
 
-### System Integration
-- **Windows accent sync** — per-device toggle inside Device Settings to match your Windows accent color automatically (switches between `Single` and `Colorful` cleanly in both directions).
-- **System tray** — closing the window minimizes kroma to the tray so background device syncing stays active. Right-click the tray icon to open or quit.
+### Profiles, Themes & System Integration
+- **Global profiles** — create, switch, inline-rename (pencil icon), and delete profiles. Edits auto-save into the active profile before switching or closing; deleting an active profile cleanly restores `Default`.
+- **Dark & Light themes** — dark by default, switchable anytime in Settings (and on the first-run welcome screen).
+- **First-run welcome screen** — smooth animated onboarding for choosing language and theme when `config.toml` does not exist yet.
+- **Close dialog & System tray** — ask, minimize to tray, or quit (with "Remember my choice"). Release builds have no console window (`windows_subsystem = "windows"`).
 - **Launch at startup** — toggle autostart directly from Settings.
-- **Localization** — English is the built-in original language; translations live in external `assets/locales/*.toml` files (Russian included), with automatic system language detection on first launch.
-
-### Interface
-- Minimal monochrome graphite theme with crisp `1px` hairlines and smooth ease-out animations.
-- Native window control zones with custom glyphs and drag region.
-- Responsive layout with a custom scrollbar aligned to the real viewport height.
+- **Localization** — English built-in + `assets/locales/ru.toml` for app UI; device-specific guide/shortcut translations live inside each pack's `locales/*.toml`.
 
 ## Build & Run
 
 ### Requirements
 - **Rust** (stable, MSVC toolchain)
-- **Windows SDK / Build Tools** (includes `rc.exe` for embedding the application icon)
+- **Windows SDK / Build Tools** (for `rc.exe` icon embedding and `makeappx.exe` MSIX packaging)
 
 ### Commands
 ```powershell
 git clone https://github.com/mun-chii/kroma.git
 cd kroma
 
-# Development build
+# Development build (with debug logs)
 cargo run
 
-# Release build (recommended for daily use)
-cargo run --release
+# Release build (no console window)
+cargo build --release
+
+# Build signed MSIX installer
+powershell -ExecutionPolicy Bypass -File packaging\msix\build_msix.ps1 -Sign
 ```
 
 ## Project Structure
@@ -65,69 +63,53 @@ cargo run --release
 ```text
 kroma/
 ├── assets/
-│   ├── icons/          # Monochrome SVG UI icons
-│   ├── locales/        # Translation files (e.g. ru.toml)
+│   ├── icons/          # Monochrome SVG UI icons (Lucide)
+│   ├── locales/        # App UI translations (e.g. ru.toml)
 │   ├── kroma.png       # Application logo
-│   ├── kroma.ico       # Multi-size Windows icon (exe, taskbar, tray)
-│   └── kroma.rc        # Windows resource script for icon embedding
+│   ├── kroma.ico       # Multi-size Windows icon
+│   └── kroma.rc        # Windows resource script
+├── packaging/
+│   └── msix/           # AppxManifest.xml & build_msix.ps1
 ├── src/
-│   ├── drivers/        # Hardware protocol implementations
-│   ├── views/          # GPUI views, theme, and glow rendering
+│   ├── views/          # GPUI views (app.rs, ui.rs, theme.rs, glow.rs)
 │   ├── accent.rs       # Windows accent color reader
+│   ├── audio.rs        # WASAPI Loopback audio analyzer (cpal)
 │   ├── autostart.rs    # Startup registration
-│   ├── driver.rs       # Common device driver trait & state
+│   ├── driver.rs       # Common DeviceDriver trait & DeviceCommand
 │   ├── i18n.rs         # Locale loader & system language detection
 │   ├── main.rs         # Entry point & asset source
-│   ├── manager.rs      # Background HID worker with command coalescing
-│   ├── plugin.rs       # Manifest parser & .kroma archive extractor
-│   └── tray.rs         # System tray integration
-├── build.rs            # Embeds kroma.ico into the Windows binary
+│   ├── manager.rs      # Background HID worker with coalescing & hotplug
+│   ├── plugin.rs       # Manifest, pack locales & .kroma extractor
+│   ├── registry.rs     # Optional pack registry support
+│   ├── script_driver.rs # Rhai sandboxed HID bridge & fast music_spec() path
+│   ├── tray.rs         # Windows system tray integration
+│   └── window_controls.rs # Native window button layout
+├── build.rs
 └── Cargo.toml
 ```
 
-## Plugins
+## Device Packs
 
-Plugins are stored in the `plugins/` folder next to the executable (or in the project root during development). Each plugin is a self-contained directory or `.kroma` archive containing a `plugin.toml` manifest, optional `keymap.toml`, and preview image assets.
+Packs are stored in `%APPDATA%\kroma\plugins\`. Each `.kroma` archive is a ZIP containing `plugin.toml`, `driver.rhai`, optional `keymap.toml`, preview assets, and optional `locales/*.toml`.
 
-For the full plugin specification, packaging script, and a complete working example, see:
-- **[kroma-aula-f75](https://github.com/mun-chii/kroma-aula-f75)**
+Complete working Device Pack example:
+- **[kroma-aula-f75](https://github.com/mun-chii/kroma-aula-f75)** — wired USB + `2.4 GHz` wireless, per-key RGB, sleep timer, Music Sync, and localized guide.
 
 ## Configuration
 
-All user preferences and saved presets are stored in a single TOML file:
+All user preferences, profiles, and presets are stored in:
 
 ```text
 %APPDATA%\kroma\config.toml
 ```
 
-Example:
-
-```toml
-lang = "en"
-sync_accent = false
-custom_presets = ["#00B8FF", "#9D4EDD"]
-
-[last_colors]
-my-device = "#00B8FF"
-
-[per_key_colors.my-device]
-0 = "#FF0055"
-```
-
-## Adding a Translation
-
-English is used directly in the source code. To add another language:
-
-1. Copy `assets/locales/ru.toml` to `assets/locales/<code>.toml`.
-2. Translate the values (keep the English keys unchanged). Any missing key falls back to English automatically.
-
 ## Acknowledgements
 
-Built with these awesome open-source projects:
-
 - **[GPUI](https://www.gpui.rs/)** — GPU-accelerated UI framework by [Zed Industries](https://zed.dev/)
-- **[hidapi](https://github.com/ruabmbua/hidapi-rs)** — cross-platform HID device access in Rust
-- **[Lucide](https://lucide.dev/)** — clean monochrome SVG icons
+- **[Rhai](https://rhai.rs/)** — embedded scripting engine powering `.kroma` Device Packs
+- **[hidapi](https://github.com/ruabmbua/hidapi-rs)** — HID device access in Rust
+- **[cpal](https://github.com/RustAudio/cpal)** — cross-platform audio loopback capture
+- **[Lucide](https://lucide.dev/)** — monochrome SVG icons
 - **[image](https://github.com/image-rs/image)** — image decoding and mask processing
-- **[serde](https://serde.rs/)** & **[toml](https://github.com/toml-rs/toml)** — manifest and configuration serialization
-- **[flate2](https://github.com/rust-lang/flate2-rs)** — ZIP/DEFLATE extraction for `.kroma` plugin packages
+- **[serde](https://serde.rs/)** & **[toml](https://github.com/toml-rs/toml)** — manifest and config serialization
+- **[flate2](https://github.com/rust-lang/flate2-rs)** — ZIP/DEFLATE extraction
